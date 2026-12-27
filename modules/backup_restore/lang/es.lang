@@ -174,7 +174,9 @@ La <i>Passphrase</i> debería ser la contraseña de administrador web del sistem
 'Restoring Emails...'=>'Restaurando emails...',
 'Restoring Monitor files...'=>'Restaurando archivos de monitoreo...',
 'Restoring Voicemail files...'=>'Rrestaurando correo de voz...',
-'Restoring Call Center database...'=>'Restaurando base de datos del Call Center...',
-'Call Center module not installed - its data was not migrated'=>'El módulo Call Center no está instalado - sus datos no se migraron'
+'Restoring Call Center Community Edition database...'=>'Restaurando base de datos de Call Center Community Edition...',
+'Call Center Community Edition not installed - its data was not migrated'=>'Call Center Community Edition no está instalado - sus datos no se migraron',
+'ERROR: cannot connect to MySQL - the Call Center Community Edition data was not migrated'=>'ERROR: no se pudo conectar a MySQL - los datos de Call Center Community Edition no se migraron',
+'ERROR: the Call Center Community Edition dialer could not be stopped - its data was not migrated'=>'ERROR: no se pudo detener el dialer de Call Center Community Edition - sus datos no se migraron'
 );
 ?>

@@ -37,7 +37,6 @@ $arrLangModule = array(
     "Email Service" => "Email Service",
     "Database Service" => "Database Service",
     "Web Server" => "Web Server",
-    "Issabel Call Center Service" => "Issabel Call Center Service",
     "Invalid service" => "Invalid service",
     "Invalid process action" => "Invalid process action",
     "Process control restricted to administrators" => "Process control restricted to administrators",

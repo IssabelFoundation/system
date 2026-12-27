@@ -317,7 +317,7 @@ $BACKUP_PLAN = array(
     ),
     'otros'     =>  array(
         'callcenter_db'          =>  array(
-            'desc'          =>  'Call Center CE Database',
+            'desc'          =>  'Call Center Community Edition Database',
             'components'    =>  array(
                 array(
                     'type'      =>  'mysqldbsync',
@@ -1378,20 +1378,30 @@ function restoreComponent_mysqldb($sLevelTag, &$backupComponent, $sWorkingDir)
  * the live schema no longer has or lacks - is loaded into a staging database
  * and copied table by table through the columns both schemas share. This is
  * the same method issabel_migration.sh uses for an old asterisk/CDR dump.
- * Boxes without the target database (the Call Center CE module is not
- * installed) are warned and skipped, not failed. */
+ * Boxes where Call Center Community Edition is not installed are warned and
+ * skipped, not failed. */
 function restoreComponent_mysqldbsync($sLevelTag, &$backupComponent, $sWorkingDir)
 {
     global $sMysqlRootPass;
     global $mysqlSchemata;
+    global $callcenter_dialer_stuck;
 
     // Load mysql password if required
     prepareMysqlData($sLevelTag);
 
-    // Nothing to restore into if the module's database is absent
-    if (!in_array($backupComponent['database'], $mysqlSchemata)) {
-        fprintf(STDERR, "WARN: $sLevelTag: database ".$backupComponent['database']." not found, install the Call Center module first\n");
+    /* Nothing to restore into if the module is not installed. Removing it
+     * leaves its database behind, so the database alone proves nothing: these
+     * are the same two conditions as in issabel_migration.sh. */
+    if (!in_array($backupComponent['database'], $mysqlSchemata) || !is_dir('/opt/issabel/dialer')) {
+        fprintf(STDERR, "WARN: $sLevelTag: Call Center Community Edition not installed, not restoring database ".$backupComponent['database']."...\n");
         return TRUE;
+    }
+
+    /* restoreComponent() goes on after a failed pre-restore step, and with
+     * the dialer still running the copy would wait on its locks. */
+    if ($callcenter_dialer_stuck) {
+        fwrite(STDERR, "ERR: $sLevelTag: issabeldialer was not stopped, not restoring database ".$backupComponent['database']."\n");
+        return FALSE;
     }
 
     $sSchemaPath = $sWorkingDir.'/'.$backupComponent['database'].'.sql';
@@ -1426,18 +1436,16 @@ function restoreComponent_mysqldbsync($sLevelTag, &$backupComponent, $sWorkingDi
     $sDefaultsFile = $sWorkingDir.'/.cc_restore.cnf';
     $iOldMask = umask(0077);
     $h = fopen($sDefaultsFile, 'w');
-    if ($h !== FALSE) {
-        fwrite($h, "[client]\nuser = root\npassword = \"".
-            str_replace(array('\\', '"'), array('\\\\', '\\"'), $sMysqlRootPass).
-            "\"\nhost = localhost\n");
-        fclose($h);
-        chmod($sDefaultsFile, 0600);
-    }
     umask($iOldMask);
     if (!$h) {
         fwrite(STDERR, "ERR: $sLevelTag: failed to open $sDefaultsFile for writing\n ");
         return FALSE;
     }
+    chmod($sDefaultsFile, 0600);
+    fwrite($h, "[client]\nuser = root\npassword = \"".
+        str_replace(array('\\', '"'), array('\\\\', '\\"'), $sMysqlRootPass).
+        "\"\nhost = localhost\n");
+    fclose($h);
 
     $sCommand = '/usr/sbin/issabel_migration_callcenter.sh --dump '.
         escapeshellarg($sSchemaPath).' --db '.
@@ -2078,17 +2086,19 @@ function postrestore_a2billing_db($sLevelTag, &$backupComponent, $sWorkingDir)
     return TRUE;
 }
 
-/* The Call Center CE dialer (issabeldialer) writes to the call_center
- * database while it runs, so it is stopped for the duration of a
+/* The Call Center Community Edition dialer (issabeldialer) writes to the
+ * call_center database while it runs, so it is stopped for the duration of a
  * callcenter_db restore - the tables it is writing to are being replaced -
  * and started again afterwards, only if this code stopped it. Boxes without
  * the module have no unit file in any of the usual places and nothing to
  * do. The three unit paths are the dashboard's own _existService
  * convention. */
 $callcenter_dialer_running = FALSE;
+$callcenter_dialer_stuck = FALSE;
 function prerestore_callcenter_db($sLevelTag, &$backupComponent, $sWorkingDir)
 {
     global $callcenter_dialer_running;
+    global $callcenter_dialer_stuck;
 
     $bUnitFound = FALSE;
     foreach (array(
@@ -2102,13 +2112,20 @@ function prerestore_callcenter_db($sLevelTag, &$backupComponent, $sWorkingDir)
     }
     if (!$bUnitFound) return TRUE;
 
+    /* This ends the whole restore when MySQL cannot be read, so it runs before
+     * the dialer is stopped: afterwards nothing would start it again. */
+    prepareMysqlData($sLevelTag);
+
     $output = $retval = NULL;
     exec('systemctl is-active --quiet issabeldialer', $output, $retval);
     if ($retval == 0) {
         $callcenter_dialer_running = TRUE;
+        $iStillActive = NULL;
         exec('systemctl stop issabeldialer', $output, $retval);
-        if ($retval != 0) {
-            fwrite(STDERR, "ERR: $sLevelTag: failed to stop issabeldialer prior to restore, database restore might hang!\n");
+        exec('systemctl is-active --quiet issabeldialer', $output, $iStillActive);
+        if ($retval != 0 || $iStillActive == 0) {
+            $callcenter_dialer_stuck = TRUE;
+            fwrite(STDERR, "ERR: $sLevelTag: failed to stop issabeldialer prior to restore\n");
             return FALSE;
         }
     }

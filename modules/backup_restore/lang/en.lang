@@ -150,7 +150,9 @@ $arrLangModule=array(
 "Version" => "Version",
 "Progress" => "Progress",
 "Please verify if the mysql password is the correct in /etc/issabel.conf (mysqlrootpwd)" => "Please verify if the mysql password is the correct in /etc/issabel.conf (mysqlrootpwd)",
-"Restoring Call Center database..." => "Restoring Call Center database...",
-"Call Center module not installed - its data was not migrated" => "Call Center module not installed - its data was not migrated",
+"Restoring Call Center Community Edition database..." => "Restoring Call Center Community Edition database...",
+"Call Center Community Edition not installed - its data was not migrated" => "Call Center Community Edition not installed - its data was not migrated",
+"ERROR: cannot connect to MySQL - the Call Center Community Edition data was not migrated" => "ERROR: cannot connect to MySQL - the Call Center Community Edition data was not migrated",
+"ERROR: the Call Center Community Edition dialer could not be stopped - its data was not migrated" => "ERROR: the Call Center Community Edition dialer could not be stopped - its data was not migrated",
 );
 ?>

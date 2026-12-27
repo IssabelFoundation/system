@@ -2,12 +2,12 @@
 #
 # issabel_migration_callcenter.sh
 #
-# Schema-aware restore/migration of a Call Center CE (call_center) mysqldump
-# into the live database: loads the dump into a disposable staging database,
-# then for every table present in both copies the rows through the columns
-# the two schemas share, so a dump from an older module version (columns the
-# live schema dropped, columns it later added, latin1 tables) restores
-# without touching the live schema itself.
+# Schema-aware restore/migration of a Call Center Community Edition
+# (call_center) mysqldump into the live database: loads the dump into a
+# disposable staging database, then for every table present in both copies
+# the rows through the columns the two schemas share, so a dump from an older
+# module version (columns the live schema dropped, columns it later added,
+# latin1 tables) restores without touching the live schema itself.
 #
 # Copyright (C) 2026
 #
@@ -27,10 +27,14 @@
 # Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
 #
 # Strategy / Estrategia:
-#   1. Load the dump into a staging database (utf8mb4).
+#   1. Load the dump into a staging database (utf8mb4) created for this run.
+#      A dump that selects, creates or drops a database itself is refused: it
+#      would leave the staging database and write to the live one.
 #   2. Per table in both: empty the target (DELETE) and INSERT ... SELECT
 #      the common columns inside one transaction, so a failed copy leaves
-#      the target table's own rows in place (FK/unique checks off).
+#      the target table's own rows in place (FK/unique checks off). Only
+#      InnoDB can undo the DELETE, so a target table of any other engine is
+#      left untouched and reported as failed.
 #      Target-only tables keep their rows; source-only tables are reported
 #      and skipped.
 #   3. Re-sync AUTO_INCREMENT, then heal the rows the live module requires:
@@ -46,13 +50,18 @@
 #   --defaults-file  a mysql option file with [client] credentials; without
 #                    it the root password is read from /etc/issabel.conf
 #                    (mysqlrootpwd=) and passed through MYSQL_PWD.
+#   --staging        name for the staging database, <db>_stage_<pid> by
+#                    default. It must not exist: the script only drops a
+#                    database it created itself.
 #
 # Exit codes:
 #   0   success
-#   2   bad arguments / missing dump file
+#   2   bad arguments, missing dump file, or a dump that would write outside
+#       the staging database
 #   3   target database does not exist
+#   4   MySQL cannot be reached, or refuses the login
 #   5   failed to load the dump into staging
-#   6   one or more tables failed to copy
+#   6   one or more tables failed to copy, or there was none to copy
 
 set -uo pipefail
 
@@ -82,6 +91,15 @@ if [[ -z "$DUMP_FILE" ]]; then
 fi
 if [[ ! -f "$DUMP_FILE" || ! -s "$DUMP_FILE" ]]; then
     echo "ERROR: dump file not found or empty: $DUMP_FILE | ERROR: no se encuentra el dump o está vacío: $DUMP_FILE" >&2
+    exit 2
+fi
+
+# The staging database is dropped at the end, so it can never be the target.
+# Compared without case: with lower_case_table_names set, MySQL takes both
+# spellings for the same database.
+[[ -n "$STAGING_DB" ]] || STAGING_DB="${TARGET_DB}_stage_$$"
+if [[ "${STAGING_DB,,}" == "${TARGET_DB,,}" ]]; then
+    echo "ERROR: --staging cannot be the target database ($TARGET_DB) | ERROR: --staging no puede ser la base de destino ($TARGET_DB)" >&2
     exit 2
 fi
 
@@ -119,13 +137,29 @@ mqload() { # mqload <db> <file>
 
 echo "Restore of $TARGET_DB from $DUMP_FILE | Restauración de $TARGET_DB desde $DUMP_FILE"
 
-# Target database must exist before anything is created
-if ! mq "" "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$TARGET_DB';" | grep -qx "$TARGET_DB"; then
-    echo "ERROR: target database $TARGET_DB does not exist - install the Call Center module first | ERROR: no existe la base $TARGET_DB - instale primero el módulo Call Center" >&2
+# Target database must exist before anything is created. A query that fails is
+# not a missing database: MySQL is down or refuses the login, and nobody
+# should go looking for the module then.
+if ! TARGET_FOUND=$(mq "" "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '$TARGET_DB';"); then
+    echo "ERROR: cannot connect to MySQL - check that it is running and that mysqlrootpwd in /etc/issabel.conf is right | ERROR: no se pudo conectar a MySQL - revise que esté en ejecución y que mysqlrootpwd en /etc/issabel.conf sea correcta" >&2
+    exit 4
+fi
+if [[ "$TARGET_FOUND" != "$TARGET_DB" ]]; then
+    echo "ERROR: target database $TARGET_DB does not exist - install Call Center Community Edition first | ERROR: no existe la base $TARGET_DB - instale primero Call Center Community Edition" >&2
     exit 3
 fi
 
-[[ -n "$STAGING_DB" ]] || STAGING_DB="${TARGET_DB}_stage_$$"
+# A dump made with --databases or --all-databases, or exported by another
+# tool, selects its database itself: it would leave the staging database and
+# write straight to the live one. It is refused because the client's
+# --one-database is not enough: that one still runs a DROP DATABASE placed
+# before the first USE.
+DB_STATEMENT=$(LC_ALL=C grep -a -n -i -m 1 -E '^[[:space:]]*(/\*M?![0-9]*[[:space:]]*)?(USE([[:space:]]*`[^`]+`|[[:space:]]+[^`;([:space:]]+)[[:space:]]*(;|$)|(CREATE|DROP)([[:space:]]+OR[[:space:]]+REPLACE)?[[:space:]]+(DATABASE|SCHEMA)([[:space:]`]|$))' "$DUMP_FILE" | cut -c1-120 | tr -d '\r')
+if [[ -n "$DB_STATEMENT" ]]; then
+    echo "ERROR: this dump would write outside the staging database (line ${DB_STATEMENT%%:*}: ${DB_STATEMENT#*:}) - make it again with: mysqldump $TARGET_DB | ERROR: este dump escribiría fuera de la base temporal (línea ${DB_STATEMENT%%:*}) - genérelo de nuevo con: mysqldump $TARGET_DB" >&2
+    exit 2
+fi
+
 STAGING_CREATED=0
 cleanup() {
     if [[ "$STAGING_CREATED" == "1" && "$KEEP_STAGING" == "0" ]]; then
@@ -135,12 +169,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if ! mq "" "DROP DATABASE IF EXISTS \`$STAGING_DB\`;" >/dev/null; then
-    echo "ERROR: cannot drop a leftover staging database | ERROR: no se pudo eliminar una base temporal previa" >&2
-    exit 5
-fi
+# No DROP first: CREATE fails when the name is taken, and a database this run
+# did not create is somebody's data.
 if ! mq "" "CREATE DATABASE \`$STAGING_DB\` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;" >/dev/null; then
-    echo "ERROR: cannot create staging database $STAGING_DB | ERROR: no se pudo crear la base temporal $STAGING_DB" >&2
+    echo "ERROR: cannot create staging database $STAGING_DB (it must not exist yet) | ERROR: no se pudo crear la base temporal $STAGING_DB (no debe existir)" >&2
     exit 5
 fi
 STAGING_CREATED=1
@@ -179,6 +211,15 @@ for table in $ORDERED_TABLES; do
     COMMON_COLS=$(mq "" "SET SESSION group_concat_max_len=1048576; SELECT IFNULL(GROUP_CONCAT(CONCAT('\`', s.COLUMN_NAME, '\`') ORDER BY t.ORDINAL_POSITION SEPARATOR ', '), 'NULL') FROM information_schema.COLUMNS s JOIN information_schema.COLUMNS t ON t.TABLE_SCHEMA='$TARGET_DB' AND t.TABLE_NAME='$table' AND t.COLUMN_NAME=s.COLUMN_NAME AND IFNULL(t.EXTRA,'') NOT LIKE '%GENERATED%' AND IFNULL(t.EXTRA,'') NOT LIKE '%VIRTUAL%' WHERE s.TABLE_SCHEMA='$STAGING_DB' AND s.TABLE_NAME='$table';")
     if [[ -z "$COMMON_COLS" || "$COMMON_COLS" == "NULL" ]]; then
         echo "SKIP table $table: no common columns with target | OMITIDA tabla $table: sin columnas en común con el destino"
+        continue
+    fi
+
+    # Only InnoDB can undo the DELETE below. On any other engine (MyISAM) a
+    # failed copy would leave the table empty or half filled: do not touch it.
+    TGT_ENGINE=$(mq "" "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA='$TARGET_DB' AND TABLE_NAME='$table';")
+    if [[ "$TGT_ENGINE" != "InnoDB" ]]; then
+        echo "FAIL table $table: not copied, its engine is $TGT_ENGINE and only InnoDB is safe - convert it and restore again | FALLO tabla $table: no se copió, su motor es $TGT_ENGINE y solo InnoDB es seguro - conviértala y restaure de nuevo"
+        FAILED_TABLES+=("$table")
         continue
     fi
 
@@ -235,6 +276,10 @@ echo "----"
 echo "Tables copied: $COPIED | Tablas copiadas: $COPIED"
 if [[ ${#FAILED_TABLES[@]} -gt 0 ]]; then
     echo "Migration finished with errors in: ${FAILED_TABLES[*]} | Migración terminada con errores en: ${FAILED_TABLES[*]}"
+    exit 6
+fi
+if [[ "$COPIED" -eq 0 ]]; then
+    echo "ERROR: nothing was restored, the dump has none of the tables of $TARGET_DB | ERROR: no se restauró nada, el dump no tiene ninguna tabla de $TARGET_DB" >&2
     exit 6
 fi
 echo "Migration finished OK | Migración terminada OK"
