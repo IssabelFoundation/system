@@ -234,7 +234,7 @@ class Applet_ProcessesStatus
         if ($this->_existService("issabeldialer")) {
             $arrSERVICES["Dialer"]["status_service"]   = $this->_existPID_ByFile("/opt/issabel/dialer/dialerd.pid","issabeldialer");
             $arrSERVICES["Dialer"]["activate"]     = $this->_isActivate("issabeldialer");
-            $arrSERVICES["Dialer"]["name_service"]     = "Call Center CE";
+            $arrSERVICES["Dialer"]["name_service"]     = "Call Center Community Edition";
         }
 
         return $arrSERVICES;

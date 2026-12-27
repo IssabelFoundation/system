@@ -311,17 +311,29 @@ function update_acl {
     sqlite3 $DATADIR/backup/acl.db.bkp "select name,description from acl_group where id>3" | awk -F\| '{ print "INSERT INTO acl_group (name,description) VALUES (\""$1"\",\""$2"\");"}' | sqlite3 /var/www/db/acl.db
 }
 
+# Returns 0 when restored, 1 when there is nothing to restore, 2 when it failed
 function restore_callcenter {
     if ! [ -f $DATADIR/backup/call_center.sql ]
     then
         return 1
     fi
+    # MySQL down or a wrong password must not read as a missing module: check
+    # that the question itself was answered first.
+    if ! CCDATABASE=$(mysql -uroot -p"$MYSQLPWD" -N -e "SHOW DATABASES LIKE 'call_center';")
+    then
+        echo
+        print 'ERROR: cannot connect to MySQL - the Call Center Community Edition data was not migrated'
+        echo
+        print 'Please verify if the mysql password is the correct in /etc/issabel.conf (mysqlrootpwd)'
+        echo
+        return 2
+    fi
     # A call center dump has nowhere to go when the module is not installed:
     # skip it with a message rather than installing a module from inside a
-    # migration.
-    if [ -z "$(mysql -uroot -p$MYSQLPWD -N -e "SHOW DATABASES LIKE 'call_center';" 2>/dev/null)" ] || ! [ -d /opt/issabel/dialer ]
+    # migration. backupengine uses the same two conditions.
+    if [ -z "$CCDATABASE" ] || ! [ -d /opt/issabel/dialer ]
     then
-        print 'Call Center module not installed - its data was not migrated'
+        print 'Call Center Community Edition not installed - its data was not migrated'
         echo
         return 1
     fi
@@ -332,7 +344,15 @@ function restore_callcenter {
     if systemctl is-active --quiet issabeldialer 2>/dev/null
     then
         DIALERWASACTIVE=1
-        systemctl stop issabeldialer
+        # With the dialer still running, the copy would wait on its locks
+        if ! systemctl stop issabeldialer || systemctl is-active --quiet issabeldialer
+        then
+            echo
+            print 'ERROR: the Call Center Community Edition dialer could not be stopped - its data was not migrated'
+            echo
+            systemctl start issabeldialer
+            return 2
+        fi
     fi
     /usr/sbin/issabel_migration_callcenter.sh --dump $DATADIR/backup/call_center.sql --db call_center
     RETVAL=$?
@@ -340,7 +360,11 @@ function restore_callcenter {
     then
         systemctl start issabeldialer
     fi
-    return $RETVAL
+    if [ "$RETVAL" != "0" ]
+    then
+        return 2
+    fi
+    return 0
 }
 
 function restore_asterisktempsql {
@@ -440,15 +464,14 @@ fi
 #insert new modules from menu.db
 update_acl
 
-print "Restoring Call Center database..."
-if restore_callcenter
-then
-    print 'OK'
-    echo
-else
-    print 'SKIP'
-    echo
-fi
+print "Restoring Call Center Community Edition database..."
+restore_callcenter
+case $? in
+    0) print 'OK' ;;
+    1) print 'SKIP' ;;
+    *) print 'ERROR' ;;
+esac
+echo
 
 print "Restoring Asterisk sound files..."
 if restore_sounds

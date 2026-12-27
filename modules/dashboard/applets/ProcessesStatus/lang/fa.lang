@@ -32,6 +32,5 @@ $arrLangModule = array(
     "Email Service" => "سرويس ايميل",
     "Database Service" => "سرويس پايگاه داده",
     "Web Server" => "سرور وب",
-    "Issabel Call Center Service" => "Cytbox سرويس مرکز تلفن",
 );
 ?>
